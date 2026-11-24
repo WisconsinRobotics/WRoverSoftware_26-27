@@ -58,11 +58,11 @@
 #       Description:
 #           Gets the astronaut's position relative to a forward-facing camera.
 #       Format:
-#           position.x: right (meters, or pixels from image center when uncertain)
+#           position.x: right (meters)
 #           position.y: ignored
 #           position.z: forward (meters)
 #           gesture: ignored
-#           confidence: confidence of person, determines when meters or pixels are used
+#           confidence: ignored
 #       Example:
 #           position: {x: 0.0, y: 0.0, z: 2.0}
 #           gesture: 1
@@ -102,7 +102,6 @@ DEFAULT_ROTATION_KP = 0.5
 GOOD_POSE_TIMEOUT = 1.0
 GOOD_PERSON_TIMEOUT = 1.0
 GOOD_APPROACH_TIMEOUT = 1.0
-GOOD_CONF_LEVEL = 0.60
 # TODO: should this be a rotation counter instead?
 FINDING_TIMEOUT = 10.0
 
@@ -112,8 +111,6 @@ TRAVERSAL_SPEED = 0.3
 APPROACH_SPEED = 0.3
 MIN_DRIVE_SPEED = 0.05
 FINDING_ROT = 0.3
-FAR_PERSON_CENTER_TOLERANCE = 40.0
-FAR_PERSON_ROTATION_KP = 0.005
 
 EARTH_RADIUS = 6371000.0
 
@@ -363,12 +360,6 @@ class Nav(Node):
             self.get_logger().warning("wr_nav: cannot find person.")
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
-        elif self.person.confidence < GOOD_CONF_LEVEL:
-            self.get_logger().warning(
-                f"wr_nav: {self.person.confidence} confidence is not good enough to track"
-            )
-            self.publish_drive_helper(0.0, 0.0, 0.0)
-            return
 
         # x is probably cw
         pos = self.person.position
@@ -405,15 +396,7 @@ class Nav(Node):
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
 
-        pos = self.person.position
-        if self.person.confidence < GOOD_CONF_LEVEL:
-            rot = clamp(-FAR_PERSON_ROTATION_KP * pos.x, -1.0, 1.0)
-            if abs(pos.x) < FAR_PERSON_CENTER_TOLERANCE:
-                self.publish_drive_helper(APPROACH_SPEED, 0.0, rot)
-            else:
-                self.publish_drive_helper(0.0, 0.0, rot)
-        else:
-            self.drive_to_3d_target(pos)
+        self.drive_to_3d_target(self.person.position)
 
     def do_approach(self):
         if self.approach_target is None or has_timed_out(
