@@ -38,6 +38,17 @@
 #           x: 43.07
 #           y: -89.4
 #           z: 0.0
+#   '/target_path' (geometry_msgs/Point)
+#       Description:
+#           Appends a coordinate onto the current path.
+#       Format:
+#           x: latitude (degrees)
+#           y: longitude (degrees)
+#           z: ignored
+#       Example:
+#           x: 43.07
+#           y: -89.4
+#           z: 0.0
 #   '/target_3d' (geometry_msgs/Point)
 #       Description:
 #           Sets a target relative to the forward-facing camera.
@@ -54,6 +65,7 @@
 #           4 (TRAVERSAL)
 #           5 (APPROACH)
 #           6 (FOLLOWING)
+#           7 (TRAJECTORY)
 #   '/person' (wr_detection_msgs/Person)
 #       Description:
 #           Gets the astronaut's position relative to a forward-facing camera.
@@ -88,17 +100,20 @@ import rclpy
 from rclpy.time import Time
 from enum import IntEnum
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float32MultiArray, Int32
 from geometry_msgs.msg import Point, Pose2D
 from wr_detection_msgs.msg import Person
 
+from wr_nav.path import PathFollower
 from wr_nav.geopos import GeoPos
 
 # Default parameters
 DEFAULT_HEADING_TOLERANCE = 40.0  # degrees
 DEFAULT_DISTANCE_TOLERANCE = 2.0  # meters
 DEFAULT_SLOWDOWN_DISTANCE = 3.0  # meters
-DEFAULT_ROTATION_KP = 0.5
+DEFAULT_ROTATION_KP = 0.25
+DEFAULT_PATH_ROTATION_KP = 0.5
 
 # Timeouts and other validation values
 GOOD_POSE_TIMEOUT = 1.0
@@ -112,7 +127,7 @@ DANCE_LIMIT = 0.3  # maximum value to use for dancing
 TRAVERSAL_SPEED = 0.3
 APPROACH_SPEED = 0.3
 MIN_DRIVE_SPEED = 0.05
-FINDING_ROT = 0.3
+FINDING_ROT = 0.15
 
 
 def normalize_angle(angle: float) -> float:
@@ -158,6 +173,7 @@ class NavMode(IntEnum):
     TRAVERSAL = 4
     APPROACH = 5
     FOLLOWING = 6
+    TRAJECTORY = 7
 
 
 class Nav(Node):
@@ -171,6 +187,7 @@ class Nav(Node):
         self.last_dance_controls = (0.0, 0.0, 0.0)
 
         self.pose = None
+        self.path = None
 
         self.last_pose = None
         self.last_person = None
@@ -197,6 +214,11 @@ class Nav(Node):
             .get_parameter_value()
             .double_value
         )
+        self.path_lookahead = self.declare_parameter("path_lookahead", 1.0).value
+        self.path_kp_rot = self.declare_parameter(
+            "path_kp_rot", DEFAULT_PATH_ROTATION_KP
+        ).value
+        self.path_tolerance = self.declare_parameter("path_tolerance", 0.5).value
 
         # ---------------------------------------------------------------------
         # Pose Subscriber
@@ -212,6 +234,15 @@ class Nav(Node):
 
         self.traversal_target_subscriber_ = self.create_subscription(
             Point, "/target_gnss", self.traversal_target_callback, 10
+        )
+        self.path_subscriber_ = self.create_subscription(
+            Point,
+            "/target_path",
+            self.path_callback,
+            QoSProfile(
+                history=HistoryPolicy.KEEP_ALL,
+                reliability=ReliabilityPolicy.RELIABLE,
+            ),
         )
         self.approach_target_subscriber_ = self.create_subscription(
             Point, "/target_3d", self.approach_target_callback, 10
@@ -246,7 +277,7 @@ class Nav(Node):
         self.pose = msg
 
     def main_timer_callback(self):
-        if self.mode == NavMode.TRAVERSAL:
+        if self.mode in (NavMode.TRAVERSAL, NavMode.TRAJECTORY):
             if (
                 self.last_pose is None
                 or self.pose is None
@@ -281,6 +312,8 @@ class Nav(Node):
                 self.do_approach()
             case NavMode.FOLLOWING:
                 self.do_following()
+            case NavMode.TRAJECTORY:
+                self.do_path()
 
     def nav_mode_callback(self, msg: Int32):
         """Changes our current navigation mode."""
@@ -300,6 +333,41 @@ class Nav(Node):
             self.traversal_target = GeoPos.from_point(msg)
         except ValueError:
             self.get_logger().warning("wr_nav: invalid GNSS target.")
+
+    def path_callback(self, msg: Point):
+        try:
+            point = GeoPos.from_point(msg)
+        except ValueError:
+            self.get_logger().warning("wr_nav: invalid trajectory waypoint.")
+            return
+        if self.path is None:
+            self.path = PathFollower(
+                lookahead=self.path_lookahead,
+                tolerance=self.path_tolerance,
+            )
+        self.path.append(point)
+
+    def do_path(self):
+        if self.path is None:
+            self.publish_drive_helper(0.0, 0.0, 0.0)
+            return
+        pos = GeoPos.from_point(self.pose)
+        target = self.path.update(pos)
+        if target is None:
+            self.publish_drive_helper(0.0, 0.0, 0.0)
+            return
+        error = normalize_angle(pos.angle_to(target) - self.pose.theta)
+        distance = max(self.path.remaining, pos.dist_to(self.path.points[-1]))
+        speed = distance_speed(
+            distance,
+            TRAVERSAL_SPEED,
+            self.path_tolerance,
+            self.slowdown_distance,
+        )
+        rot = clamp(self.path_kp_rot * error, -1.0, 1.0)
+        self.publish_drive_helper(
+            speed * math.cos(error), speed * math.sin(error), -rot
+        )
 
     def approach_target_callback(self, msg: Point):
         self.approach_target = msg
@@ -406,14 +474,16 @@ class Nav(Node):
 
     def change_mode(self, mode: NavMode):
         """Changes navigation mode."""
+        if self.mode == NavMode.TRAJECTORY and mode != self.mode:
+            self.path = None
         if mode == NavMode.DANCE:
             self.last_dance_controls = (0.0, 0.0, 0.0)
         self.last_mode_change = self.get_clock().now()
         self.mode = mode
 
     def publish_drive_helper(self, fwd: float, strafe: float, rot: float):
-        """Publish swerve drive controls to /swerve."""
-        arr = Float32MultiArray(data=[fwd, strafe, rot, 0.0])
+        """Publish swerve controls to /swerve."""
+        arr = Float32MultiArray(data=[fwd, strafe, rot, -rot])
         self.swerve_publisher_.publish(arr)
 
     def destroy_node(self):
