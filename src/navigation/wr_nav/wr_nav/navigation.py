@@ -142,28 +142,6 @@ def distance_speed(
     )
 
 
-def steer_helper(
-    heading_error: float,
-    forward_speed: float,
-    heading_tolerance: float,
-    rotation_kp: float,
-) -> tuple[float, float, float]:
-    """
-    Calculates movement command based on a few factors.
-
-    Used for more complicated navigation commands.
-    """
-    if abs(heading_error) < heading_tolerance:
-        forward_speed *= math.cos((math.pi / 2) * heading_error / heading_tolerance)
-    else:
-        forward_speed = 0.0
-    return (
-        forward_speed,
-        0.0,
-        clamp(rotation_kp * heading_error, -1.0, 1.0),
-    )
-
-
 def has_timed_out(last_update: Time | None, timeout: float, now: Time) -> bool:
     """Check if update has timed out or not."""
     if last_update is None:
@@ -418,8 +396,13 @@ class Nav(Node):
         speed = distance_speed(
             dist, APPROACH_SPEED, self.dist_tolerance, self.slowdown_distance
         )
-        command = steer_helper(err, speed, self.heading_tolerance, self.kp_rot)
-        self.publish_drive_helper(*command)
+        if abs(err) < self.heading_tolerance:
+            # Cosine scaling makes it so that speed scales with how oriented we are with a target.
+            speed *= math.cos((math.pi / 2) * err / self.heading_tolerance)
+        else:
+            speed = 0.0
+        rot = clamp(self.kp_rot * err, -1.0, 1.0)
+        self.publish_drive_helper(speed, 0.0, rot)
 
     def change_mode(self, mode: NavMode):
         """Changes navigation mode."""
