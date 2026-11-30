@@ -92,6 +92,8 @@ from std_msgs.msg import Float32MultiArray, Int32
 from geometry_msgs.msg import Point, Pose2D
 from wr_detection_msgs.msg import Person
 
+from wr_nav.geopos import GeoPos
+
 # Default parameters
 DEFAULT_HEADING_TOLERANCE = 40.0  # degrees
 DEFAULT_DISTANCE_TOLERANCE = 2.0  # meters
@@ -112,29 +114,10 @@ APPROACH_SPEED = 0.3
 MIN_DRIVE_SPEED = 0.05
 FINDING_ROT = 0.3
 
-EARTH_RADIUS = 6371000.0
-
-
-def geo_to_dpos(start: Point, end: Point) -> Point:
-    """
-    Takes two different geographic coordinates and spits out a difference in meters.
-    There is an error of approximately 1-3m depending on direction after 1km of travel.
-    """
-    dlat = math.radians(end.x - start.x)
-    dlon = math.radians(end.y - start.y)
-    # Latitude midpoint
-    mid_lat = math.radians((start.x + end.x) / 2)
-    return Point(x=dlon * EARTH_RADIUS * math.cos(mid_lat), y=dlat * EARTH_RADIUS)
-
 
 def normalize_angle(angle: float) -> float:
     """Binds the radians from [-pi, pi]."""
     return math.atan2(math.sin(angle), math.cos(angle))
-
-
-def wrap_degrees(angle: float) -> float:
-    """Binds the degrees from [-180, 180)."""
-    return (angle + 180.0) % 360.0 - 180.0
 
 
 def clamp(val, low, high):
@@ -286,7 +269,16 @@ class Nav(Node):
 
     def main_timer_callback(self):
         if self.mode == NavMode.TRAVERSAL:
-            if self.last_pose is None or self.pose is None:
+            if (
+                self.last_pose is None
+                or self.pose is None
+                or not all(
+                    math.isfinite(v)
+                    for v in (self.pose.x, self.pose.y, self.pose.theta)
+                )
+                or not -90.0 < self.pose.x < 90.0
+                or not -180.0 <= self.pose.y <= 180.0
+            ):
                 self.publish_drive_helper(0.0, 0.0, 0.0)
                 return
             # In case localization fails...
@@ -326,7 +318,10 @@ class Nav(Node):
         self.last_person = self.get_clock().now()
 
     def traversal_target_callback(self, msg: Point):
-        self.traversal_target = msg
+        try:
+            self.traversal_target = GeoPos.from_point(msg)
+        except ValueError:
+            self.get_logger().warning("wr_nav: invalid GNSS target.")
 
     def approach_target_callback(self, msg: Point):
         self.approach_target = msg
@@ -376,14 +371,14 @@ class Nav(Node):
             self.get_logger().warning("wr_nav: using traversal mode without a target.")
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
-        dpos = geo_to_dpos(Point(x=self.pose.x, y=self.pose.y), self.traversal_target)
-        dist = math.hypot(dpos.x, dpos.y)
+        pos = GeoPos.from_point(self.pose)
+        dist = pos.dist_to(self.traversal_target)
 
         if dist <= self.dist_tolerance:
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
 
-        err = normalize_angle(math.atan2(dpos.y, dpos.x) - self.pose.theta)
+        err = normalize_angle(pos.angle_to(self.traversal_target) - self.pose.theta)
         speed = distance_speed(
             dist, TRAVERSAL_SPEED, self.dist_tolerance, self.slowdown_distance
         )

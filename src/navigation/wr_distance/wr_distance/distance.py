@@ -18,26 +18,13 @@
 #       data: horizontal distance to the target (meters)
 # =============================================================================
 
-import math
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, Pose2D
 from std_msgs.msg import Float32, Int32
+from wr_nav.geopos import GeoPos
 
 TRAVERSAL_MODE = 4
-EARTH_RADIUS = 6371000.0
-
-
-def geo_to_dpos(start: Point, end: Point) -> Point:
-    """
-    Takes two different geographic coordinates and spits out a difference in meters.
-    There is an error of approximately 1-3m depending on direction after 1km of travel.
-    """
-    dlat = math.radians(end.x - start.x)
-    dlon = math.radians(end.y - start.y)
-
-    mid_lat = math.radians((start.x + end.x) / 2)
-    return Point(x=dlon * EARTH_RADIUS * math.cos(mid_lat), y=dlat * EARTH_RADIUS)
 
 
 class Distance(Node):
@@ -68,7 +55,11 @@ class Distance(Node):
         self.publish_distance()
 
     def traversal_target_callback(self, msg: Point):
-        self.traversal_target = msg
+        try:
+            self.traversal_target = GeoPos.from_point(msg)
+        except ValueError:
+            self.get_logger().warning("wr_distance: invalid traversal target given.")
+            return
         self.publish_distance()
 
     def nav_mode_callback(self, msg: Int32):
@@ -82,8 +73,11 @@ class Distance(Node):
             or self.traversal_target is None
         ):
             return
-        dpos = geo_to_dpos(Point(x=self.pose.x, y=self.pose.y), self.traversal_target)
-        self.distance_publisher_.publish(Float32(data=math.hypot(dpos.x, dpos.y)))
+        try:
+            distance = self.traversal_target.dist_to(self.pose)
+        except ValueError:
+            return
+        self.distance_publisher_.publish(Float32(data=distance))
 
 
 # =============================================================================

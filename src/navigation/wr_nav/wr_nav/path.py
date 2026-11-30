@@ -1,14 +1,27 @@
+from __future__ import annotations
+
 from collections.abc import Iterable
 from collections import deque
 from itertools import islice
 import math
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from geometry_msgs.msg import Point
+
+from wr_nav.geopos import GeoPos
 
 EPSILON = 1e-6
 
 
 # TODO: Implement slew.
 class PathFollower:
-    def __init__(self, points=(), lookahead=1.0, tolerance=0.5):
+    def __init__(
+        self,
+        points: Iterable[GeoPos | Point] = (),
+        lookahead: float = 1.0,
+        tolerance: float = 0.5,
+    ):
         if not all(math.isfinite(v) and v > 0 for v in (lookahead, tolerance)):
             raise ValueError("Lookahead and tolerance must be positive and finite")
         self.points = deque()
@@ -20,13 +33,12 @@ class PathFollower:
         self.progress = 0.0
         self.started = False
 
-    def append(self, point: Iterable[float]):
+    def append(self, point: GeoPos | Point):
         """Add a single waypoint to the queue."""
-        point = tuple(point)
-        if len(point) != 2 or not all(math.isfinite(v) for v in point):
-            raise ValueError(f"Invalid format for point: {point}")
+        if not isinstance(point, GeoPos):
+            point = GeoPos.from_point(point)
         if self.points:
-            length = math.dist(self.points[-1], point)
+            length = self.points[-1].dist_to(point)
             # We don't need waypoints too close to each other.
             if length <= EPSILON:
                 return
@@ -36,7 +48,7 @@ class PathFollower:
         self.points.append(point)
         self.lengths.append(distance)
 
-    def extend(self, points: Iterable[Iterable[float]]):
+    def extend(self, points: Iterable[GeoPos | Point]):
         """Add a list of waypoints to queue."""
         for point in points:
             self.append(point)
@@ -46,7 +58,7 @@ class PathFollower:
         """Meters remaining in the current queue."""
         return self.lengths[-1] - self.progress if self.lengths else 0.0
 
-    def point_at(self, distance: float) -> tuple[float, float] | None:
+    def point_at(self, distance: float) -> GeoPos | None:
         """Find the position along the path after distance meters."""
         if not self.points:
             return None
@@ -57,12 +69,12 @@ class PathFollower:
             if distance <= end:
                 # Interpolate within the segment we are currently traveling between.
                 t = (distance - start) / (end - start)
-                return a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
+                return a.interpolate(b, t)
         return self.points[-1]
 
     def segments(
         self,
-    ) -> Iterable[tuple[tuple[float, float], tuple[float, float], float, float]]:
+    ) -> Iterable[tuple[GeoPos, GeoPos, float, float]]:
         """Iterate on pairs of points and their lengths along the path."""
         return zip(
             self.points,
@@ -71,12 +83,14 @@ class PathFollower:
             islice(self.lengths, 1, None),
         )
 
-    def update(self, position: tuple[float, float]):
+    def update(self, position: GeoPos | Point) -> GeoPos | None:
         if not self.points:
             return None
+        if not isinstance(position, GeoPos):
+            position = GeoPos.from_point(position)
         if not self.started:
             # If we aren't on the route yet, go to the starting point.
-            if math.dist(position, self.points[0]) > self.tolerance:
+            if position.dist_to(self.points[0]) > self.tolerance:
                 return self.points[0]
             self.started = True
         # Upper bound on our search.
@@ -86,28 +100,32 @@ class PathFollower:
         for a, b, start, finish in self.segments():
             if start > end:
                 break
-            dx, dy = b[0] - a[0], b[1] - a[1]
+            # Project both geographic positions in this segment's local meter frame.
+            dx, dy = a.to(b)
+            px, py = a.to(position)
             length = finish - start
-            t = ((position[0] - a[0]) * dx + (position[1] - a[1]) * dy) / length**2
+            t = (px * dx + py * dy) / length**2
             distance = max(
                 self.progress,
                 min(end, start + max(0.0, min(1.0, t)) * length),
             )
             segment_t = (distance - start) / length
             # Projection onto the relevant line segment.
-            projected = a[0] + segment_t * dx, a[1] + segment_t * dy
-            error = math.dist(position, projected)
+            projected = a.interpolate(b, segment_t)
+            error = position.dist_to(projected)
             # Compare straight-line distance from the rover to each candidate.
             if error < best_error:
                 best_error, best_progress = error, distance
         self.progress = best_progress
         # Remove any crossed waypoints.
-        while len(self.points) > 1 and self.lengths[1] <= self.progress:
+        while len(self.points) > 1 and self.lengths[1] <= self.progress + EPSILON:
+            # Geographic floating-point nonsense can cause weird rounding.
+            self.progress = max(self.progress, self.lengths[1])
             self.points.popleft()
             self.lengths.popleft()
         if (
             self.remaining <= self.tolerance
-            and math.dist(position, self.points[-1]) <= self.tolerance
+            and position.dist_to(self.points[-1]) <= self.tolerance
         ):
             return None
         # Aim ahead of the closest allowed projection.

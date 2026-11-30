@@ -19,7 +19,8 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from wr_control_msgs.msg import CanReceiveDrive, CanReceiveSwerve
-from wr_nav.navigation import has_timed_out, wrap_degrees
+from wr_nav.navigation import has_timed_out
+from wr_nav.geopos import wrap_degrees
 
 SENSOR_TIMEOUT = 1.0
 # TODO: should be tau * radius / (60 * pole_pairs * motor_turns_per_wheel_turn)
