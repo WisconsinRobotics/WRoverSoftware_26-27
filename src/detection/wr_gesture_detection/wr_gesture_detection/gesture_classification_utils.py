@@ -18,10 +18,73 @@ __author__ = "Cameron Myhre"
 from ultralytics.engine.results import Keypoints
 import numpy as np
 from numpy.typing import NDArray
+from gesture import Gesture
 import warnings
 
 # Constants
 MIN_CONFIDENCE = 0.25
+MIN_STRAIGHTNESS = 0.5
+
+T_POSE_MAX_ANGLE = np.radians(26)
+Y_POSE_MIN_ANGLE = np.radians(30)
+FETCH_ANGLE_OFFSET = np.radians(45)
+DOWN_ANGLE = -np.radians(70)
+
+
+def torso_to_bbox(
+    keypoints: Keypoints,
+    color_frame: NDArray,
+    person_index=0,
+) -> NDArray | None:
+    """
+    Constructs a filled in bounding box region representing a detected person's torso.
+
+    Args:
+        keypoints: Ultralytics Keypoints object.
+
+    Returns:
+        NumPy array with shape (Torso Height, Torso Width):
+    """
+    # 1) Get the numpy representation of the joint coordinates.
+    points_xy = keypoints.xy[person_index].cpu().numpy()
+
+    # 2) Get the joints representing the torso and characterize their created bounding box.
+    left_shoulder = points_xy[5]
+    right_shoulder = points_xy[6]
+
+    left_hip = points_xy[11]
+    right_hip = points_xy[12]
+
+    # 2b) Compute the bounding box dimensions.
+    shoulder_center_x = (left_shoulder[0] + right_shoulder[0]) / 2
+    shoulder_center_y = (left_shoulder[1] + right_shoulder[1]) / 2
+
+    hip_center_x = (left_hip[0] + right_hip[0]) / 2
+    hip_center_y = (left_hip[1] + right_hip[1]) / 2
+
+    torso_height = np.hypot(
+        hip_center_x - shoulder_center_x,
+        hip_center_y - shoulder_center_y,
+    )
+
+    torso_width = np.abs(left_shoulder[0] - right_shoulder[0])
+
+    # 3) Construct a region of pixels within the torso bounds.
+    # 3a) Get the bounds for the BBox.
+    left_bound = None
+    if left_shoulder[0] < right_shoulder[0]:
+        left_bound = left_shoulder[0]
+    else:
+        left_bound = right_shoulder[1]
+
+    # 3b) Compute the pixels in the region.
+    # We assume the hip is lower than the shoulders.
+    torso_bbox = color_frame[
+        hip_center_y : int(hip_center_y + torso_height),
+        left_bound : int(left_bound + torso_width),
+    ]
+
+    return torso_bbox
 
 
 def normalize_figure(
@@ -273,6 +336,101 @@ def compute_joint_angles(
             left_upper_cos,
             left_upper_sin,
         ]
+    )
+
+
+def classical_classify(normalized_joints: NDArray) -> Gesture:
+
+    # 1) Extract the joint points.
+    right_shoulder = normalized_joints[:2, 1]
+    right_elbow = normalized_joints[:2, 3]
+    right_wrist = normalized_joints[:2, 5]
+
+    left_shoulder = normalized_joints[:2, 0]
+    left_elbow = normalized_joints[:2, 2]
+    left_wrist = normalized_joints[:2, 4]
+
+    # 2) Compute the bend of each joint.
+    right_arm_bend = compute_menger_straightness(
+        right_shoulder, right_elbow, right_wrist
+    )
+
+    left_arm_bend = compute_menger_straightness(left_shoulder, left_elbow, left_wrist)
+
+    # 3) Normalize the x coordinates so that angles lie in the first and fourth quadrants..
+    right_x_multiplier = 1
+    if right_shoulder[0] < left_shoulder[0]:
+        right_x_multiplier = -1
+
+    # 4) Compute the joint angles from shoulder to elbow.
+    right_shoulder_elbow = np.arctan2(  # Y is inverted, so invert it here.
+        -1 * (right_elbow[1] - right_shoulder[1]),
+        right_x_multiplier * (right_elbow[0] - right_shoulder[0]),
+    )
+
+    left_shoulder_elbow = np.arctan2(  # Y is inverted, so invert it here.
+        -1 * (left_elbow[1] - left_shoulder[1]),
+        -right_x_multiplier * (left_elbow[0] - left_shoulder[0]),
+    )
+
+    # 5) Reject overly bent limbs.
+    if right_arm_bend < MIN_STRAIGHTNESS or left_arm_bend < MIN_STRAIGHTNESS:
+        return Gesture.NONE
+
+    # 7) Classify all gestures.
+    if (right_shoulder_elbow > Y_POSE_MIN_ANGLE) and (
+        left_shoulder_elbow > Y_POSE_MIN_ANGLE
+    ):
+        return Gesture.FOLLOW
+
+    if (np.abs(right_shoulder_elbow) < T_POSE_MAX_ANGLE) and (
+        np.abs(left_shoulder_elbow) < T_POSE_MAX_ANGLE
+    ):
+        return Gesture.STAY
+
+    if (np.abs(left_shoulder_elbow + FETCH_ANGLE_OFFSET) < T_POSE_MAX_ANGLE) and (
+        np.abs(right_shoulder_elbow) < T_POSE_MAX_ANGLE
+    ):
+        return Gesture.FETCH
+
+    if (left_shoulder_elbow < DOWN_ANGLE) and (
+        np.abs(right_shoulder_elbow) < T_POSE_MAX_ANGLE
+    ):
+        return Gesture.COME
+
+    if (right_shoulder_elbow < DOWN_ANGLE) and (
+        np.abs(left_shoulder_elbow) < T_POSE_MAX_ANGLE
+    ):
+        return Gesture.GIVE
+
+    return Gesture.NONE
+
+
+def compute_menger_straightness(
+    point_a: NDArray, point_b: NDArray, point_c: NDArray
+) -> float:
+    """
+    Computes the menger straightness between three given points.
+
+    Args:
+        point_a: A numpy array representing an x,y point shape (,2)
+        point_b: A numpy array representing an x,y point shape (,2)
+        point_c: A numpy array representing an x,y point shape (,2)
+
+    Returns:
+        The Menger straightness of the three given points, as a float.
+    """
+
+    # Compute the area of the formed triangle.
+    area = 0.5 * np.abs(
+        point_a[0] * (point_b[1] - point_c[1])
+        + point_b[0] * (point_c[1] - point_a[1])
+        + point_c[0] * (point_a[1] - point_b[1])
+    )
+
+    # Finally, compute the curvature.
+    return 1 - 2 * area / (
+        np.dot(point_a, point_b) + np.dot(point_b, point_c) + np.dot(point_a, point_c)
     )
 
 
