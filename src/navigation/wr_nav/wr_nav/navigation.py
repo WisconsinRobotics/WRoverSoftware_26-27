@@ -100,7 +100,7 @@ import rclpy
 from rclpy.time import Time
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Float32MultiArray, Int32
+from std_msgs.msg import Float32MultiArray, Float64, Int32
 from geometry_msgs.msg import Point, Pose2D
 from wr_detection_msgs.msg import Person
 
@@ -240,6 +240,9 @@ class Nav(Node):
         # ---------------------------------------------------------------------
 
         self.swerve_publisher_ = self.create_publisher(Float32MultiArray, "/swerve", 10)
+        self.path_horizon_publisher = self.create_publisher(
+            Float64, "/trajectory_horizon", 1
+        )
 
         # ---------------------------------------------------------------------
         # Main Nav Loop at 10Hz
@@ -323,12 +326,17 @@ class Nav(Node):
             )
         self.path.append(point)
 
+    def request_trajectory_horizon(self, progress: float):
+        ahead = max(2.0 * self.path_lookahead, self.path_tolerance)
+        self.path_horizon_publisher.publish(Float64(data=progress + ahead))
+
     def do_path(self):
         if self.path is None:
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
         pos = GeoPos.from_point(self.pose)
         target = self.path.update(pos)
+        self.request_trajectory_horizon(self.path.progress)
         if target is None:
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
@@ -450,7 +458,9 @@ class Nav(Node):
 
     def change_mode(self, mode: NavMode):
         """Changes navigation mode."""
-        if self.mode == NavMode.TRAJECTORY and mode != self.mode:
+        if mode == NavMode.TRAJECTORY and mode != self.mode:
+            self.request_trajectory_horizon(0.0)
+        elif self.mode == NavMode.TRAJECTORY and mode != self.mode:
             self.path = None
         if mode == NavMode.DANCE:
             self.last_dance_controls = (0.0, 0.0, 0.0)

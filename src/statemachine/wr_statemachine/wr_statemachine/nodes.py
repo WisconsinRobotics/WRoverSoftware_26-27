@@ -2,7 +2,9 @@
 
 import time
 
+from geometry_msgs.msg import Point
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from wr_detection_msgs.msg import Person
 from std_msgs.msg import Int32
 from wr_statemachine.statemachine_enum import StateMachineEnum
@@ -57,6 +59,15 @@ class SMPublisher(Node):
     def __init__(self):
         super().__init__("sm_publisher")
         self.nav_publisher = self.create_publisher(Int32, "/nav_mode", 1)
+        self.path_publisher = self.create_publisher(
+            Point,
+            "/target_path",
+            QoSProfile(
+                history=HistoryPolicy.KEEP_ALL,
+                reliability=ReliabilityPolicy.RELIABLE,
+            ),
+        )
+        self.declare_parameter("trajectory_file", "/workspace/trajectory.parquet")
 
 
 class SMSubscriber(Node):
