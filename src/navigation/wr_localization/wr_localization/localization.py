@@ -49,7 +49,7 @@ from geometry_msgs.msg import Pose2D
 
 from ublox_ubx_msgs.msg import UBXNavPVT, GpsFix
 
-from wr_nav.navigation import has_timed_out, normalize_angle
+from wr_nav.common import has_timed_out, normalize_angle
 
 
 UBX_DEG_SCALE = 1e-7

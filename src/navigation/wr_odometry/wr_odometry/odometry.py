@@ -19,7 +19,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from wr_control_msgs.msg import CanReceiveDrive, CanReceiveSwerve
-from wr_nav.navigation import has_timed_out
+from wr_nav.common import has_timed_out
 from wr_nav.geopos import wrap_degrees
 
 SENSOR_TIMEOUT = 1.0

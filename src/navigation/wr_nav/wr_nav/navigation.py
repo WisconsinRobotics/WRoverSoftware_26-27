@@ -98,7 +98,6 @@ import math
 import random
 import rclpy
 from rclpy.time import Time
-from enum import IntEnum
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float32MultiArray, Int32
@@ -107,6 +106,7 @@ from wr_detection_msgs.msg import Person
 
 from wr_nav.path import PathFollower
 from wr_nav.geopos import GeoPos
+from wr_nav.common import NavMode, has_timed_out, normalize_angle
 
 # Default parameters
 DEFAULT_HEADING_TOLERANCE = 40.0  # degrees
@@ -130,11 +130,6 @@ MIN_DRIVE_SPEED = 0.05
 FINDING_ROT = 0.15
 
 
-def normalize_angle(angle: float) -> float:
-    """Binds the radians from [-pi, pi]."""
-    return math.atan2(math.sin(angle), math.cos(angle))
-
-
 def clamp(val, low, high):
     """Clamps val between low and high."""
     return max(low, min(high, val))
@@ -155,25 +150,6 @@ def distance_speed(
     return minimum + (cruise_speed - minimum) * (distance - stop_distance) / (
         slowdown_distance - stop_distance
     )
-
-
-def has_timed_out(last_update: Time | None, timeout: float, now: Time) -> bool:
-    """Check if update has timed out or not."""
-    if last_update is None:
-        return True
-    since_last_update = (now - last_update).nanoseconds * 1e-9
-    return since_last_update > timeout
-
-
-class NavMode(IntEnum):
-    STOP = 0
-    DANCE = 1
-    TRACKING = 2
-    FINDING = 3
-    TRAVERSAL = 4
-    APPROACH = 5
-    FOLLOWING = 6
-    TRAJECTORY = 7
 
 
 class Nav(Node):

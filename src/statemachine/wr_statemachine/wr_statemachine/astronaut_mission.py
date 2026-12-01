@@ -4,7 +4,7 @@ from std_msgs.msg import Int32
 
 from statemachine import StateChart, State
 from wr_detection_msgs.msg import Person
-from wr_nav.navigation import NavMode
+from wr_nav.common import NavMode
 from wr_statemachine.statemachine_enum import StateMachineEnum
 
 # Person.position is in millimeters unless the detection node converts it
