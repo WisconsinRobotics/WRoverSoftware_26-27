@@ -161,6 +161,8 @@ class Nav(Node):
         self.approach_target = None
         self.person = None
         self.last_dance_controls = (0.0, 0.0, 0.0)
+        self.last_drive = (0.0, 0.0, 0.0)
+        self.last_drive_time = self.get_clock().now()
 
         self.pose = None
         self.path = None
@@ -195,6 +197,7 @@ class Nav(Node):
             "path_kp_rot", DEFAULT_PATH_ROTATION_KP
         ).value
         self.path_tolerance = self.declare_parameter("path_tolerance", 0.5).value
+        self.slew_rate = self.declare_parameter("slew_rate", 0.5).value
 
         # ---------------------------------------------------------------------
         # Pose Subscriber
@@ -469,6 +472,17 @@ class Nav(Node):
 
     def publish_drive_helper(self, fwd: float, strafe: float, rot: float):
         """Publish swerve controls to /swerve."""
+        now = self.get_clock().now()
+        dt = clamp((now - self.last_drive_time).nanoseconds * 1e-9, 0.0, 0.1)
+        command = (fwd, strafe, rot)
+        if any(command):
+            command = tuple(
+                prev + clamp(target - prev, -self.slew_rate * dt, self.slew_rate * dt)
+                for prev, target in zip(self.last_drive, command)
+            )
+        self.last_drive = command
+        self.last_drive_time = now
+        fwd, strafe, rot = command
         arr = Float32MultiArray(data=[fwd, strafe, rot, -rot])
         self.swerve_publisher_.publish(arr)
 

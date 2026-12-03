@@ -14,7 +14,6 @@ from wr_nav.geopos import GeoPos
 EPSILON = 1e-6
 
 
-# TODO: Implement slew.
 class PathFollower:
     def __init__(
         self,
