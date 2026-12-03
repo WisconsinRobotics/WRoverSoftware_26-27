@@ -4,12 +4,8 @@ from std_msgs.msg import Int32
 
 from statemachine import StateChart, State
 from wr_detection_msgs.msg import Person
-from wr_nav.common import NavMode
+from wr_nav.common import MM_TO_M, NavMode, is_valid_point
 from wr_statemachine.statemachine_enum import StateMachineEnum
-
-# Person.position is in millimeters unless the detection node converts it
-# (point_cloud_utils works in mm). Set this to 1.0 if /person is in meters.
-POSITION_TO_M = 0.001
 
 # Both are guesses to tune on the real rover. Don't make the stopping distance
 # too small: up close the depth camera and pose estimation start to lose the
@@ -61,9 +57,9 @@ class AstronautMission(StateChart):
     def _distance_m(self):
         """Horizontal distance to the person in meters, or None if unknown."""
         p = self.smsubscriber.person
-        if p is None or p.position.z <= 0:  # z <= 0 means no valid depth
+        if p is None or not is_valid_point(p.position) or p.position.z <= 0:
             return None
-        return math.hypot(p.position.x, p.position.z) * POSITION_TO_M
+        return math.hypot(p.position.x, p.position.z) * MM_TO_M
 
     "Conditional statements for state transition"
 

@@ -53,9 +53,9 @@
 #       Description:
 #           Sets a target relative to the forward-facing camera.
 #       Format:
-#           x: right (meters)
-#           y: down (meters, ignored)
-#           z: forward (meters)
+#           x: right (millimeters)
+#           y: down (millimeters, ignored)
+#           z: forward (millimeters)
 #   '/nav_mode' (std_msgs/Int32)
 #       Description:
 #           Sets the current navigation mode.
@@ -70,13 +70,13 @@
 #       Description:
 #           Gets the astronaut's position relative to a forward-facing camera.
 #       Format:
-#           position.x: right (meters)
-#           position.y: ignored
-#           position.z: forward (meters)
+#           position.x: right (millimeters)
+#           position.y: down (millimeters, ignored)
+#           position.z: forward (millimeters)
 #           gesture: ignored
 #           confidence: ignored
 #       Example:
-#           position: {x: 0.0, y: 0.0, z: 2.0}
+#           position: {x: 0.0, y: 0.0, z: 2000.0}
 #           gesture: 1
 #           confidence: 0.9
 #
@@ -106,7 +106,13 @@ from wr_detection_msgs.msg import Person
 
 from wr_nav.path import PathFollower
 from wr_nav.geopos import GeoPos
-from wr_nav.common import NavMode, has_timed_out, normalize_angle
+from wr_nav.common import (
+    MM_TO_M,
+    NavMode,
+    has_timed_out,
+    is_valid_point,
+    normalize_angle,
+)
 
 # Default parameters
 DEFAULT_HEADING_TOLERANCE = 40.0  # degrees
@@ -262,11 +268,7 @@ class Nav(Node):
         if self.mode in (NavMode.TRAVERSAL, NavMode.TRAJECTORY):
             if (
                 self.last_pose is None
-                or self.pose is None
-                or not all(
-                    math.isfinite(v)
-                    for v in (self.pose.x, self.pose.y, self.pose.theta)
-                )
+                or not is_valid_point(self.pose)
                 or not -90.0 < self.pose.x < 90.0
                 or not -180.0 <= self.pose.y <= 180.0
             ):
@@ -391,7 +393,7 @@ class Nav(Node):
 
         # x is probably cw
         pos = self.person.position
-        if pos.z < 0.0:
+        if not is_valid_point(pos) or pos.z < 0.0:
             self.publish_drive_helper(0.0, 0.0, 0.0)
             return
         err = math.atan2(-pos.x, pos.z)
@@ -437,9 +439,13 @@ class Nav(Node):
 
     # TODO: See if this works, just a rough draft of a function
     def drive_to_3d_target(self, target: Point):
+        """:param target: The 3D target in millimeters."""
+        if not is_valid_point(target):
+            self.publish_drive_helper(0.0, 0.0, 0.0)
+            return
         # x is right, z is forward.
-        right = target.x
-        forward = target.z
+        right = target.x * MM_TO_M
+        forward = target.z * MM_TO_M
 
         dist = math.hypot(right, forward)
         if dist <= self.dist_tolerance:
