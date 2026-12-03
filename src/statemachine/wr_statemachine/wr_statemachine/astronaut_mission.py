@@ -7,10 +7,6 @@ from wr_detection_msgs.msg import Person
 from wr_nav.common import MM_TO_M, NavMode, is_valid_point
 from wr_statemachine.statemachine_enum import StateMachineEnum
 
-# Both are guesses to tune on the real rover. Don't make the stopping distance
-# too small: up close the depth camera and pose estimation start to lose the
-# person, which would drop you into "finding" instead of a clean stop.
-ARRIVE_DISTANCE_M = 1.5  # COME stops this far from the astronaut
 COME_RETRIGGER_M = 2.0  # COME only starts a new approach beyond this distance
 
 FINDING_TIME_LIMIT = 10
@@ -89,8 +85,10 @@ class AstronautMission(StateChart):
 
     def arrived(self) -> bool:
         # Only COME ends on its own; FOLLOW runs until STAY or the person is lost.
-        d = self._distance_m()
-        return (not self.continuous) and d is not None and d < ARRIVE_DISTANCE_M
+        return (
+            not self.continuous
+            and self.smsubscriber.reached_target == NavMode.FOLLOWING
+        )
 
     def timed_out(self) -> bool:
         if time.monotonic() - self.timer >= FINDING_TIME_LIMIT:
@@ -116,6 +114,7 @@ class AstronautMission(StateChart):
     "Actions to be carried out during the state"
 
     def on_enter_following(self):
+        self.smsubscriber.reached_target = None
         self.smpublisher.nav_publisher.publish(Int32(data=NavMode.FOLLOWING))
 
     def on_enter_tracking(self):

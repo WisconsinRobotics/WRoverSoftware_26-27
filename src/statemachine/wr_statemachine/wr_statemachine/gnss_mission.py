@@ -1,8 +1,9 @@
 from geometry_msgs.msg import Point
 from statemachine import StateChart, State
 from std_msgs.msg import Float64, Int32
+from wr_detection_msgs.msg import Aruco
 
-from wr_nav.common import NavMode
+from wr_nav.common import NavMode, is_valid_point
 from wr_nav.geopos import GeoPos
 from wr_nav.path import EPSILON
 from wr_statemachine.statemachine_enum import StateMachineEnum
@@ -20,9 +21,11 @@ class GNSSMission(StateChart):
         self.waypoints = None
         self.last_waypoint = None
         self.progress = 0.0
+        # NOTE: These subscribers have to be created here because it has mission-specific stuff.
         smsubscriber.create_subscription(
             Float64, "/trajectory_horizon", self.on_trajectory_horizon, 1
         )
+        smsubscriber.create_subscription(Aruco, "/aruco", self.on_aruco, 10)
         super().__init__(*args, **kwargs)
 
     default = State(initial=True)
@@ -43,17 +46,13 @@ class GNSSMission(StateChart):
     "Conditional statements for state transition"
 
     def aruco_is_not_none(self) -> bool:
-        """Wait for ArUco detection once it is wired to this mission."""
-        return False
+        return self.smsubscriber.aruco is not None
 
     def reached_aruco(self) -> bool:
-        """Uses distance"""
-        return True
+        return self.smsubscriber.reached_target == NavMode.APPROACH
 
     def is_active(self):
-        if self.smsubscriber.active_mission == StateMachineEnum.GNSS:
-            return True
-        return False
+        return self.smsubscriber.active_mission == StateMachineEnum.GNSS
 
     def nav_ready(self):
         """Checks to see if navigation is ready."""
@@ -67,7 +66,6 @@ class GNSSMission(StateChart):
 
     def on_enter_traversal(self):
         """Load the planned route and hand it to navigation."""
-        # TODO: ArUco stuff?
         filename = self.smpublisher.get_parameter("trajectory_file").value
 
         # Load the waypoints from the parquet file.
@@ -122,7 +120,21 @@ class GNSSMission(StateChart):
             self.smpublisher.nav_publisher.publish(Int32(data=NavMode.STOP))
 
     def on_enter_approaching(self):
-        return None
+        self.smsubscriber.reached_target = None
+        if self.smsubscriber.aruco is not None:
+            self.smpublisher.approach_publisher.publish(self.smsubscriber.aruco)
+        self.smpublisher.nav_publisher.publish(Int32(data=NavMode.APPROACH))
+
+    def on_aruco(self, msg: Aruco):
+        if not self.approaching.is_active or not self.is_active():
+            return
+        point = msg.position
+        if msg.detected and is_valid_point(point) and point.z > 0:
+            self.smpublisher.approach_publisher.publish(point)
+
+    def on_exit_approaching(self):
+        if self.smsubscriber.active_mission != StateMachineEnum.ASTRONAUT:
+            self.smpublisher.nav_publisher.publish(Int32(data=NavMode.STOP))
 
     def on_enter_blink(self):
         return None

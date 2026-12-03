@@ -82,6 +82,9 @@
 #
 # =============================================================================
 # Publishes to:
+#   '/target_reached' (std_msgs/Int32)
+#       Description:
+#           Publishes current nav mode once the nav mode's target has been fufilled.
 #   '/swerve' (std_msgs/Float32MultiArray)
 #       Description:
 #           Desired rover motion, expressed with forward, strafe, and left/right trigger.
@@ -249,6 +252,9 @@ class Nav(Node):
         # ---------------------------------------------------------------------
 
         self.swerve_publisher_ = self.create_publisher(Float32MultiArray, "/swerve", 10)
+        self.target_reached_publisher_ = self.create_publisher(
+            Int32, "/target_reached", 10
+        )
         self.path_horizon_publisher = self.create_publisher(
             Float64, "/trajectory_horizon", 1
         )
@@ -411,6 +417,7 @@ class Nav(Node):
 
         if dist <= self.dist_tolerance:
             self.publish_drive_helper(0.0, 0.0, 0.0)
+            self.target_reached_publisher_.publish(Int32(data=self.mode))
             return
 
         err = normalize_angle(pos.angle_to(self.traversal_target) - self.pose.theta)
@@ -450,6 +457,7 @@ class Nav(Node):
         dist = math.hypot(right, forward)
         if dist <= self.dist_tolerance:
             self.publish_drive_helper(0.0, 0.0, 0.0)
+            self.target_reached_publisher_.publish(Int32(data=self.mode))
             return
 
         # x is CW positive
