@@ -28,25 +28,24 @@ TAG_DIMENSIONS = np.array(
 # ------------------------------
 # Core Functionality
 # ------------------------------
-def find_best_aruco_tags(
+def detect_aruco_tags(
     image: NDArray, cameraMatrix: NDArray, distortionCoefficients: NDArray
 ):
     """
-    Computes and returns the 3D position (relative to the camera, in mm) of the best detected tag target.
-    If no valid tag can be found, returns a tuple of the form (-1, None, -1)
+    Computes and returns the 3D position (relative to the camera, in mm) of the all detected tag targets.
+    If no valid tag can be found, returns an empty numpy array.
 
-    Args:
-        image:
+    All returned tags are in sorted confidence order, with lower indexes being better.
+    Confidence is measured in pixels and represents reprojection error.
     """
     # OpenCV already preprocesses the image. Thus preprocessing is likely unnecessary.
     # Thus, instantly throw the image into the ArUco detector.
     corners, ids, rejected = ARUCO_DETECTOR.detectMarkers(image)
     if ids is None:
-        return (-1, None, -1)
+        return np.array([])
 
     # 1) Find the best tag target (Whichever has the lowest reprojection error)
-    best_tag = (-1, None, -1)
-    lowest_err = -1
+    tags = []
     for id, tag_corners in zip(ids.flatten(), corners):
         # a) Solve for the 3D position of the ArUco tags.
         success, rvect, tvect = cv2.solvePnP(
@@ -75,12 +74,12 @@ def find_best_aruco_tags(
             len(projected_points)
         )
 
-        # d) See if this tag is a better target than the current best target.
-        # If it is, update the best target.
-        if (lowest_err == -1) or rms_err < lowest_err:
-            lowest_err = rms_err
-            best_tag = (id, tvect, rms_err)
+        # d) Add the tag to the array.
+        tags[len(tags)] = [id, tvect, rms_err]
 
-    # 2) Return the best target.
-    # NTS: Ask goal of multiple cameras.
-    return (*best_tag,)
+    # 2) Return all observed tag targets, ranked by confidence.
+    tags = np.array(tags)
+    sorted_indices = np.argsort(tags[:, 2])
+    sorted_tags = tags[sorted_indices]
+
+    return sorted_tags
