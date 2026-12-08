@@ -18,7 +18,7 @@ __author__ = "Cameron Myhre"
 from ultralytics.engine.results import Keypoints
 import numpy as np
 from numpy.typing import NDArray
-from gesture import Gesture
+from wr_gesture_detection.gesture import Gesture
 import warnings
 
 # Constants
