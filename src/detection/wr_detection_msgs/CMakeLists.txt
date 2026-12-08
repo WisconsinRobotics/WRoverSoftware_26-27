@@ -8,6 +8,7 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Aruco.msg"
   "msg/Person.msg"
+  "msg/Image.msg"
   DEPENDENCIES geometry_msgs
 )
 
